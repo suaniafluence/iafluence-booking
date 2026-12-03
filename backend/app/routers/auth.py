@@ -89,7 +89,16 @@ def google_callback(
             flow = None
     role = flow["role"] if flow and flow.get("role") in auth.ROLES else "consultant"
 
+    mcp_request = flow.get("mcp") if flow else None
+
     def back(problem: str | None) -> RedirectResponse:
+        if mcp_request:
+            from app.routers.mcp_oauth import refuse
+
+            # An MCP connector is signing in: failures go back to the client, not to the cockpit.
+            response = refuse(mcp_request, "access_denied")
+            response.delete_cookie(FLOW_COOKIE, path=FLOW_PATH)
+            return response
         target = HOME[role] if problem is None else f"{HOME[role]}?erreur={problem}"
         response = RedirectResponse(target, status_code=302)
         response.delete_cookie(FLOW_COOKIE, path=FLOW_PATH)
@@ -114,6 +123,13 @@ def google_callback(
         db.rollback()
         log.warning("Google sign-in refused for the %s area: %s", role, e.code)
         return back(e.code)
+    if mcp_request:
+        from app.routers.mcp_oauth import consent_redirect
+
+        response = consent_redirect(mcp_request, user.id)
+        response.delete_cookie(FLOW_COOKIE, path=FLOW_PATH)
+        log.info("staff user %s signed in for an MCP connector", user.id)
+        return response
     response = back(None)
     auth.open_session(response, role, user.id)
     log.info("staff user %s signed in to the %s area", user.id, role)

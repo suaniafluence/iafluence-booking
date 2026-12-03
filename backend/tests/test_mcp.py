@@ -8,21 +8,21 @@ from sqlalchemy import select
 from app import deps, main
 from app.config import get_config
 from app.db import SessionLocal
-from app.models import Booking, SessionReport
+from app.models import Booking, SessionReport, StaffUser
 from app.services import follow_up, session_reports
 from app.services.session_reports import Gateways
 from tests.conftest import NOW as CONFTEST_NOW
 from tests.conftest import FakeCodex, paris
+from tests.test_mcp_oauth import connect, signed
 from tests.test_pasted_transcripts import DICTATION, speakers_answer
 
-TOKEN = "t" * 40
-URL = f"/api/mcp/{TOKEN}"
+URL = "/api/mcp"
 NOW = paris(2026, 10, 8, 17)
 
 
 @pytest.fixture
 def mcp(client, monkeypatch):
-    monkeypatch.setattr(get_config(), "mcp_token", TOKEN)
+    client.headers["Authorization"] = f"Bearer {connect(client)['access_token']}"
     monkeypatch.setattr(get_config(), "codex_app_server_url", "ws://codex:4500")
     main.app.dependency_overrides[deps.get_now] = lambda: NOW
     return client
@@ -49,20 +49,35 @@ def report() -> SessionReport:
 # --- access ------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("token", ["", "court"])
-def test_off_without_a_long_enough_token(client, monkeypatch, token):
-    monkeypatch.setattr(get_config(), "mcp_token", token)
-    assert rpc(client, "ping", url=f"/api/mcp/{token or 'x'}").status_code == 404
+def test_no_token_is_refused_with_the_discovery_hint(client):
+    r = rpc(client, "ping")
+    assert r.status_code == 401
+    assert r.headers["www-authenticate"] == (
+        'Bearer resource_metadata="https://booking.iafluence.test/.well-known/oauth-protected-resource/api/mcp"'
+    )
 
 
-def test_wrong_token_is_refused(mcp):
-    assert rpc(mcp, "ping", url="/api/mcp/" + "u" * 40).status_code == 401
-    assert rpc(mcp, "ping", url="/api/mcp").status_code == 401
+def test_a_forged_or_foreign_token_is_refused(client):
+    for token in ("n-importe-quoi", signed("refresh", {"uid": 1, "cid": "x"})):
+        r = rpc(client, "ping", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 401 and 'error="invalid_token"' in r.headers["www-authenticate"]
 
 
-def test_bearer_token_is_accepted(mcp):
-    r = rpc(mcp, "ping", url="/api/mcp", headers={"Authorization": f"Bearer {TOKEN}"})
-    assert r.json() == {"jsonrpc": "2.0", "id": 1, "result": {}}
+def test_the_access_token_works(mcp):
+    assert rpc(mcp, "ping").json() == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+def test_removing_the_consultant_cuts_the_connector(mcp):
+    with SessionLocal() as db:
+        db.scalar(select(StaffUser)).active = False
+        db.commit()
+    assert rpc(mcp, "ping").status_code == 401
+
+
+def test_off_without_google_sign_in(client, monkeypatch):
+    monkeypatch.setattr(get_config(), "google_sso_client_id", "")
+    monkeypatch.setattr(get_config(), "google_client_id", "")
+    assert rpc(client, "ping").status_code == 404
 
 
 def test_no_event_stream(mcp):

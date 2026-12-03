@@ -28,6 +28,12 @@
 		}
 	}
 
+	# OAuth discovery of the MCP server (RFC 8414 / 9728) lives at the root of the domain.
+	handle /.well-known/oauth-* {
+		header Cache-Control "no-store"
+		reverse_proxy api:8000
+	}
+
 	handle /webhooks/* {
 		header Cache-Control "no-store"
 		reverse_proxy api:8000

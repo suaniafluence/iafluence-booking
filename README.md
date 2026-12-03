@@ -323,7 +323,7 @@ Le texte est découpé en phrases numérotées, puis un second agent (`backend/a
 
 #### Serveur MCP (ChatGPT, Claude)
 
-Pour envoyer une conversation depuis ChatGPT (dictée au micro, mode vocal, enregistrement de réunion) ou Claude : dans `shared/.env`, `MCP_TOKEN=...` (`openssl rand -hex 32`, 32 caractères au moins), puis ajouter un connecteur MCP personnalisé d’URL `https://<domaine>/api/mcp/<MCP_TOKEN>` (ChatGPT : *Paramètres → Connecteurs → mode développeur* ; claude.ai : *Paramètres → Connecteurs → Ajouter un connecteur personnalisé*), sans authentification : le jeton est dans l’URL, gardez-la secrète et changez le jeton pour la révoquer. Un client qui sait envoyer un en-tête peut aussi utiliser `https://<domaine>/api/mcp` avec `Authorization: Bearer <MCP_TOKEN>`.
+Pour envoyer une conversation depuis ChatGPT (dictée au micro, mode vocal, enregistrement de réunion) ou Claude : le connecteur MCP personnalisé a pour URL `https://<domaine>/api/mcp` (ChatGPT : *Paramètres → Connecteurs → mode développeur* ; claude.ai : *Paramètres → Connecteurs → Ajouter un connecteur personnalisé*), avec l’authentification OAuth laissée par défaut. Aucun secret à configurer : à la connexion, le consultant se connecte avec Google (même connexion que le cockpit, `GOOGLE_SSO_*`), puis autorise le connecteur sur une page de consentement. Le connecteur reçoit un jeton d’accès d’une heure et un jeton de renouvellement de 30 jours, liés à ce consultant : retirer le rôle ou désactiver le compte coupe le connecteur aussitôt. OAuth 2.1 (PKCE S256, enregistrement dynamique des clients, sans état en base : jetons signés avec `SESSION_SECRET`, dont le changement révoque tous les connecteurs). `/.well-known/oauth-*` doit être routé vers l’API (déjà fait dans `deploy/Caddyfile`).
 
 Outils : `rendez_vous_termines` (lecture), `soumettre_transcription` (texte, nombre et noms des interlocuteurs, puis `booking_id` d’un rendez-vous, ou nom + email pour une autre réunion) et `etat_compte_rendu` (lecture). L’assistant ne peut qu’ajouter un compte rendu à relire : il n’envoie aucun email. Le serveur MCP n’allume pas le micro de ChatGPT : c’est ChatGPT qui transcrit, puis appelle l’outil avec le texte.
 
@@ -386,7 +386,11 @@ UPDATE settings SET buffer_before_min = 15, buffer_after_min = 15, minimum_notic
 | POST | `/api/consultant/meetings` `{transcript_id, title, start, end, name, email, locale}` | Demande le compte rendu de cette réunion : 201 `{report_id, booking_id}` ; 409 si l’enregistrement a déjà un compte rendu |
 | POST | `/api/consultant/bookings/{id}/transcript` `{text, speaker_count, speaker_names}` | Transcription collée pour un rendez-vous terminé : interlocuteurs attribués par Codex, puis résumé. 201 `{report_id, booking_id}` ; 409 si l’email est déjà préparé, un résumé en cours ou Codex absent ; 422 si le texte fait moins de 200 caractères |
 | POST | `/api/consultant/meetings/pasted` `{text, speaker_count, speaker_names, title, start, end, name, email, locale}` | Réunion hors réservation connue par sa seule transcription collée : 201 `{report_id, booking_id}`, toujours en brouillon |
-| POST | `/api/mcp/{MCP_TOKEN}` | Serveur MCP (JSON-RPC, Streamable HTTP sans session) : `initialize`, `tools/list`, `tools/call`. 404 sans `MCP_TOKEN`, 401 si le jeton est faux |
+| POST | `/api/mcp` | Serveur MCP (JSON-RPC, Streamable HTTP sans session) : `initialize`, `tools/list`, `tools/call`. 401 avec `WWW-Authenticate` (découverte OAuth) sans jeton d’accès valide d’un consultant actif ; 404 sans Google SSO |
+| GET | `/.well-known/oauth-protected-resource/api/mcp`, `/.well-known/oauth-authorization-server/api/mcp` | Découverte OAuth (RFC 9728, RFC 8414) |
+| POST | `/api/mcp/oauth/register` | Enregistrement dynamique d’un client (RFC 7591) |
+| GET | `/api/mcp/oauth/authorize` | Autorisation : connexion Google puis consentement (`/consent`, `/approve`, `/deny`) |
+| POST | `/api/mcp/oauth/token` | Échange du code (PKCE) ou renouvellement |
 | GET / POST / DELETE | `/api/admin/fireflies` | « Connexion Fireflies » : `{state: connected \| disconnected, source: admin \| server, email, name, detail}` ; POST `{api_key}` vérifie la clé auprès de Fireflies (400 si refusée) puis l’enregistre chiffrée ; DELETE l’efface. Jamais la clé en réponse |
 
 ## Hors MVP (évolutions prévues)
