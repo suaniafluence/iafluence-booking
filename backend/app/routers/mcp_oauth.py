@@ -4,9 +4,9 @@
 import html
 import logging
 import secrets
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
-from fastapi import APIRouter, Cookie, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy.orm import Session
@@ -244,22 +244,21 @@ def deny(iaf_mcp_consent: str | None = Cookie(None), db: Session = Depends(get_d
 
 
 @router.post("/api/mcp/oauth/token")
-def token(
-    grant_type: str = Form(""),
-    client_id: str = Form(""),
-    code: str = Form(""),
-    redirect_uri: str = Form(""),
-    code_verifier: str = Form(""),
-    refresh_token: str = Form(""),
-    db: Session = Depends(get_db),
-):
+async def token(request: Request, db: Session = Depends(get_db)):
     _enabled()
+    # application/x-www-form-urlencoded, read by hand: no python-multipart dependency for it.
+    raw = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
+
+    def field(name: str) -> str:
+        return raw.get(name, [""])[0]
+
+    client_id, grant_type = field("client_id"), field("grant_type")
     try:
         oauth.load_client(client_id)
         if grant_type == "authorization_code":
-            uid = oauth.redeem_code(code, client_id, redirect_uri, code_verifier)
+            uid = oauth.redeem_code(field("code"), client_id, field("redirect_uri"), field("code_verifier"))
         elif grant_type == "refresh_token":
-            uid = oauth.redeem_refresh(refresh_token, client_id)
+            uid = oauth.redeem_refresh(field("refresh_token"), client_id)
         else:
             return _error("unsupported_grant_type")
     except oauth.OAuthError as e:
