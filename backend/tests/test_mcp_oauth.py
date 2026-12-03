@@ -1,5 +1,6 @@
 """OAuth 2.1 of the MCP server: discovery, registration, Google sign-in, consent, PKCE, refresh."""
 
+import re
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -50,7 +51,9 @@ def sign_in_and_get_code(client, client_id, email="admin@iafluence.test") -> str
     assert back.headers["location"] == "/api/mcp/oauth/consent", back.headers["location"]
     page = client.get("/api/mcp/oauth/consent")
     assert page.status_code == 200 and "Claude" in page.text and "claude.ai" in page.text
-    done = client.get("/api/mcp/oauth/approve", follow_redirects=False)
+    key = re.search(r"approve\?k=([0-9a-f]+)", page.text).group(1)
+    assert client.get("/api/mcp/oauth/approve", follow_redirects=False).status_code == 400
+    done = client.get(f"/api/mcp/oauth/approve?k={key}", follow_redirects=False)
     target = urlparse(done.headers["location"])
     assert f"{target.scheme}://{target.netloc}{target.path}" == REDIRECT
     assert parse_qs(target.query)["state"] == ["etat"]
@@ -159,7 +162,9 @@ def test_denying_returns_access_denied(client):
     start = client.get(AUTHORIZE, params=query(client_id), follow_redirects=False)
     state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
     client.get(f"/api/auth/google/callback?code=admin@iafluence.test|{state}&state={state}", follow_redirects=False)
-    r = client.get("/api/mcp/oauth/deny", follow_redirects=False)
+    assert client.get("/api/mcp/oauth/deny", follow_redirects=False).status_code == 400
+    key = re.search(r"deny\?k=([0-9a-f]+)", client.get("/api/mcp/oauth/consent").text).group(1)
+    r = client.get(f"/api/mcp/oauth/deny?k={key}", follow_redirects=False)
     assert parse_qs(urlparse(r.headers["location"]).query) == {"error": ["access_denied"], "state": ["etat"]}
     assert client.get("/api/mcp/oauth/approve", follow_redirects=False).status_code == 400
 

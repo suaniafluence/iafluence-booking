@@ -1,6 +1,7 @@
 """OAuth 2.1 endpoints of the MCP server (see app.services.mcp_oauth): discovery, dynamic registration, authorize
 (Google sign-in of a consultant or the admin, then a consent page), token (authorization code + PKCE, refresh)."""
 
+import hmac
 import html
 import logging
 import secrets
@@ -165,7 +166,7 @@ def authorize(
 
 
 def consent_redirect(pending: dict, user_id: int) -> RedirectResponse:
-    """After Google: the consent page, with the signed-in user kept in a Strict cookie (no cross-site approval)."""
+    """After Google: the consent page, with the signed-in user kept in a Lax cookie (Strict is not sent after the redirect from Google)."""
     response = RedirectResponse(f"{CONSENT_PATH}/consent", 302, headers=NO_STORE)
     response.set_cookie(
         CONSENT_COOKIE,
@@ -173,7 +174,7 @@ def consent_redirect(pending: dict, user_id: int) -> RedirectResponse:
         max_age=oauth.PENDING_MAX_AGE,
         httponly=True,
         secure=get_config().cookie_secure,
-        samesite="strict",
+        samesite="lax",
         path=CONSENT_PATH,
     )
     return response
@@ -189,16 +190,18 @@ border:1px solid #1a1a1a;color:#1a1a1a}}a.ok{{background:#1a1a1a;color:#fff}}cod
 rendez-vous terminés et soumettre des transcriptions pour des comptes rendus (brouillons à relire, aucun email
 envoyé).</p>
 <p>N'autorisez que si vous venez de connecter ce connecteur vous-même.</p>
-<p><a class="b ok" href="{prefix}/approve">Autoriser</a><a class="b" href="{prefix}/deny">Refuser</a></p></html>"""
+<p><a class="b ok" href="{prefix}/approve?k={key}">Autoriser</a><a class="b" href="{prefix}/deny?k={key}">Refuser</a></p></html>"""
 
 
-def _consent(token: str | None, db: Session) -> tuple[dict, StaffUser]:
+def _consent(token: str | None, db: Session, key: str | None = None, check_key: bool = False) -> tuple[dict, StaffUser]:
     if not token:
         raise HTTPException(400, "Demande expirée : relancez la connexion depuis le connecteur.")
     try:
         consent = oauth.load_consent(token)
     except oauth.OAuthError:
         raise HTTPException(400, "Demande expirée : relancez la connexion depuis le connecteur.")
+    if check_key and not hmac.compare_digest(key or "", oauth.consent_key(token)):
+        raise HTTPException(400, "Demande invalide : relancez la connexion depuis le connecteur.")
     user = db.get(StaffUser, consent["uid"])
     if user is None or not oauth.may_connect(user):
         raise HTTPException(403, "Accès retiré.")
@@ -215,16 +218,17 @@ def consent_page(iaf_mcp_consent: str | None = Cookie(None), db: Session = Depen
         host=html.escape(urlparse(consent["redirect_uri"]).netloc),
         user=html.escape(user.name or user.email),
         prefix=CONSENT_PATH,
+        key=oauth.consent_key(iaf_mcp_consent),
     )
     return HTMLResponse(body, headers={**NO_STORE, "Referrer-Policy": "no-referrer"})
 
 
 @router.get("/api/mcp/oauth/approve")
-def approve(iaf_mcp_consent: str | None = Cookie(None), db: Session = Depends(get_db)):
-    """A GET on purpose: the Strict cookie is only sent by a click on this site, and a form POST would be blocked by
+def approve(k: str | None = None, iaf_mcp_consent: str | None = Cookie(None), db: Session = Depends(get_db)):
+    """A GET on purpose: the key of the consent page proves the click came from it, and a form POST would be blocked by
     the form-action CSP when it redirects to the client."""
     _enabled()
-    consent, user = _consent(iaf_mcp_consent, db)
+    consent, user = _consent(iaf_mcp_consent, db, k, True)
     response = _redirect_with(consent["redirect_uri"], consent.get("state"), code=oauth.issue_code(consent))
     response.delete_cookie(CONSENT_COOKIE, path=CONSENT_PATH)
     log.info("staff user %s authorized an MCP client", user.id)
@@ -232,9 +236,9 @@ def approve(iaf_mcp_consent: str | None = Cookie(None), db: Session = Depends(ge
 
 
 @router.get("/api/mcp/oauth/deny")
-def deny(iaf_mcp_consent: str | None = Cookie(None), db: Session = Depends(get_db)):
+def deny(k: str | None = None, iaf_mcp_consent: str | None = Cookie(None), db: Session = Depends(get_db)):
     _enabled()
-    consent, _ = _consent(iaf_mcp_consent, db)
+    consent, _ = _consent(iaf_mcp_consent, db, k, True)
     response = refuse(consent, "access_denied")
     response.delete_cookie(CONSENT_COOKIE, path=CONSENT_PATH)
     return response

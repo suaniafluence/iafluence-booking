@@ -140,6 +140,12 @@ def load_consent(token: str) -> dict:
     return _load("consent", token, PENDING_MAX_AGE)
 
 
+def consent_key(token: str) -> str:
+    """Shown only on the consent page and required by approve/deny: a link opened from another site carries the
+    (Lax) cookie but cannot know this key."""
+    return hmac.new(get_config().session_secret.encode(), f"mcp-consent-key:{token}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
 # --- codes and tokens --------------------------------------------------------------------------------------------
 
 
