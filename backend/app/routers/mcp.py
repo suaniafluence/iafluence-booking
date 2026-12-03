@@ -6,11 +6,10 @@ as one pasted in the cockpit (speakers attributed by Codex, summary, Gmail draft
 sends an email: it only queues a report.
 
 Stateless JSON-RPC: every request is one POST answered with one JSON response, no session and no SSE stream.
-Access: the URL carries MCP_TOKEN (connectors of ChatGPT and claude.ai take a URL, not a custom header), or a client
-sends it as a bearer token to /api/mcp. The token is a credential: it is never logged.
+Access: OAuth 2.1 (app.routers.mcp_oauth). A consultant signs in with Google when connecting the connector; every
+call carries a bearer access token bound to that consultant. Tokens are credentials: they are never logged.
 """
 
-import hmac
 import json
 import logging
 from datetime import datetime, timedelta
@@ -27,7 +26,8 @@ from sqlalchemy.orm import Session
 from app.config import get_config
 from app.db import get_db
 from app.deps import get_now
-from app.models import SessionReport
+from app.models import SessionReport, StaffUser
+from app.services import mcp_oauth as oauth
 from app.services import pasted_transcripts, session_reports
 from app.services.settings_service import get_settings
 
@@ -36,7 +36,6 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/mcp")
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-MIN_TOKEN_CHARS = 32
 SERVER_INFO = {"name": "iafluence-comptes-rendus", "title": "IAfluence — comptes rendus", "version": "1.0"}
 INSTRUCTIONS = (
     "Outils du cabinet IAfluence pour les comptes rendus de rendez-vous. Quand l'utilisateur te donne (ou dicte) la "
@@ -132,15 +131,25 @@ class ToolError(Exception):
     """Shown to the model as the tool result (isError), so it can tell the user or fix its call."""
 
 
-def check_token(request: Request, token: str | None) -> None:
-    expected = get_config().mcp_token
-    if len(expected) < MIN_TOKEN_CHARS:
+def check_access(request: Request, db: Session) -> StaffUser:
+    """The consultant behind the bearer token, or 401 with the discovery hint of the OAuth flow."""
+    if not get_config().sso_enabled:
         raise HTTPException(404)
-    if token is None:
-        auth = request.headers.get("authorization", "")
-        token = auth[7:] if auth[:7].lower() == "bearer " else ""
-    if not hmac.compare_digest(token.encode(), expected.encode()):
-        raise HTTPException(401, "Jeton MCP invalide.")
+
+    def refused(error: str | None = None) -> HTTPException:
+        return HTTPException(401, "Authentification requise.", headers={"WWW-Authenticate": oauth.www_authenticate(error)})
+
+    auth = request.headers.get("authorization", "")
+    if auth[:7].lower() != "bearer ":
+        raise refused()
+    try:
+        uid = oauth.access_user_id(auth[7:].strip())
+    except oauth.OAuthError:
+        raise refused("invalid_token")
+    user = db.get(StaffUser, uid)
+    if user is None or not oauth.may_connect(user):
+        raise refused("invalid_token")
+    return user
 
 
 # --- tools -------------------------------------------------------------------------------------------------------
@@ -295,19 +304,12 @@ async def _handle(request: Request, db: Session, now: datetime) -> Response:
     return JSONResponse(response, headers={"Cache-Control": "no-store"})
 
 
-@router.post("/{token}")
-async def mcp_with_url_token(token: str, request: Request, db: Session = Depends(get_db), now=Depends(get_now)):
-    check_token(request, token)
-    return await _handle(request, db, now)
-
-
 @router.post("")
-async def mcp_with_bearer(request: Request, db: Session = Depends(get_db), now=Depends(get_now)):
-    check_token(request, None)
+async def mcp_endpoint(request: Request, db: Session = Depends(get_db), now=Depends(get_now)):
+    check_access(request, db)
     return await _handle(request, db, now)
 
 
-@router.get("/{token}")
 @router.get("")
 def no_stream():
     """No server-initiated messages: the spec's answer for a server without an SSE stream."""
