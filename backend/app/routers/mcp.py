@@ -147,7 +147,7 @@ def check_access(request: Request, db: Session) -> StaffUser:
     except oauth.OAuthError:
         raise refused("invalid_token")
     user = db.get(StaffUser, uid)
-    if user is None or not user.has_role("consultant"):
+    if user is None or not oauth.may_connect(user):
         raise refused("invalid_token")
     return user
 

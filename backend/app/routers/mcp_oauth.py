@@ -1,5 +1,5 @@
 """OAuth 2.1 endpoints of the MCP server (see app.services.mcp_oauth): discovery, dynamic registration, authorize
-(Google sign-in of a consultant, then a consent page), token (authorization code + PKCE, refresh)."""
+(Google sign-in of a consultant or the admin, then a consent page), token (authorization code + PKCE, refresh)."""
 
 import html
 import logging
@@ -200,7 +200,7 @@ def _consent(token: str | None, db: Session) -> tuple[dict, StaffUser]:
     except oauth.OAuthError:
         raise HTTPException(400, "Demande expirée : relancez la connexion depuis le connecteur.")
     user = db.get(StaffUser, consent["uid"])
-    if user is None or not user.has_role("consultant"):
+    if user is None or not oauth.may_connect(user):
         raise HTTPException(403, "Accès retiré.")
     return consent, user
 
@@ -265,6 +265,6 @@ def token(
     except oauth.OAuthError as e:
         return _error(e.error, e.description, 401 if e.error == "invalid_client" else 400)
     user = db.get(StaffUser, uid)
-    if user is None or not user.has_role("consultant"):
+    if user is None or not oauth.may_connect(user):
         return _error("invalid_grant", "Accès retiré.")
     return JSONResponse(oauth.issue_tokens(uid, client_id), headers=NO_STORE)

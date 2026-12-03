@@ -176,3 +176,8 @@ def redeem_refresh(token: str, client_id: str) -> int:
 
 def access_user_id(token: str) -> int:
     return _load("access", token, ACCESS_MAX_AGE)["uid"]
+
+
+def may_connect(user) -> bool:
+    """Any active staff user: a consultant or the admin (the table requires at least one of the two roles)."""
+    return user.has_role("consultant") or user.has_role("admin")

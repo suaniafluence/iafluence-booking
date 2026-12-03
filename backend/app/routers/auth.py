@@ -118,7 +118,14 @@ def google_callback(
     if not identity.nonce or not secrets.compare_digest(identity.nonce, flow["nonce"]):
         return back("session_expiree")
     try:
-        user = auth.sign_in(db, role, identity, now)
+        try:
+            user = auth.sign_in(db, role, identity, now)
+        except auth.SignInRefused as e:
+            if not (mcp_request and e.code == "non_autorise"):
+                raise
+            # An MCP connector may be authorized by the admin as well as by a consultant.
+            db.rollback()
+            user = auth.sign_in(db, "admin", identity, now)
     except auth.SignInRefused as e:
         db.rollback()
         log.warning("Google sign-in refused for the %s area: %s", role, e.code)

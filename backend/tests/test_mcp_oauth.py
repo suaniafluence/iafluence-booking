@@ -235,3 +235,23 @@ def test_a_removed_consultant_cannot_refresh(client):
         db.commit()
     data = {"grant_type": "refresh_token", "client_id": client_id, "refresh_token": tokens["refresh_token"]}
     assert client.post(TOKEN, data=data).json()["error"] == "invalid_grant"
+
+
+def test_an_admin_without_the_consultant_role_can_connect(client):
+    from tests.test_auth import add_user
+
+    add_user("admin2@exemple.fr", is_consultant=False, is_admin=True)
+    client_id = register(client)
+    code = sign_in_and_get_code(client, client_id, "admin2@exemple.fr")
+    assert exchange(client, client_id, code).status_code == 200
+
+
+def test_an_inactive_staff_user_cannot_connect(client):
+    from tests.test_auth import add_user
+
+    add_user("parti@exemple.fr", active=False)
+    client_id = register(client)
+    start = client.get(AUTHORIZE, params=query(client_id), follow_redirects=False)
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+    back = client.get(f"/api/auth/google/callback?code=parti@exemple.fr|{state}&state={state}", follow_redirects=False)
+    assert parse_qs(urlparse(back.headers["location"]).query)["error"] == ["access_denied"]
